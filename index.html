@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Lettore">
+<meta name="theme-color" content="#f5f5f7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#161617" media="(prefers-color-scheme: dark)">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="stylesheet" href="style.css">
+<title>Lettore</title>
+</head>
+<body>
+
+<!-- ===================== libreria ===================== -->
+<section id="libView" class="view">
+  <header class="lib-head">
+    <h1>Lettore</h1>
+    <button class="round-btn" id="addBtn" aria-label="Aggiungi un libro">
+      <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+    </button>
+  </header>
+  <div id="libList" class="lib-list"></div>
+  <div id="libEmpty" class="lib-empty" hidden>
+    <img src="icon-192.png" alt="">
+    <h2>Nessun libro</h2>
+    <p>Sul PC, nel Lettore: <b>Esporta → Per l'app sul telefono</b>. Porta il file <b>.lettore</b> sull'iPhone (per esempio da SwissTransfer, salvandolo in File) e toccalo qui con <b>+</b>.</p>
+    <button class="primary-btn" id="addBtn2">Aggiungi un libro</button>
+  </div>
+  <p class="lib-foot" id="storageInfo"></p>
+  <input type="file" id="fileIn" hidden>
+</section>
+
+<!-- ===================== lettura ===================== -->
+<section id="readView" class="view" hidden>
+  <header class="read-head">
+    <button class="icon-btn" id="backBtn" aria-label="Libreria"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+    <div class="read-title"><div id="bookTitle"></div><div id="chapTitle"></div></div>
+    <button class="icon-btn" id="tocBtn" aria-label="Capitoli e segnalibri"><svg viewBox="0 0 24 24"><path d="M8 6h12M8 12h12M8 18h12"/><circle cx="4" cy="6" r="1" class="fill"/><circle cx="4" cy="12" r="1" class="fill"/><circle cx="4" cy="18" r="1" class="fill"/></svg></button>
+    <button class="icon-btn" id="optBtn" aria-label="Opzioni"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg></button>
+  </header>
+  <main id="scroller" class="scroller"><article id="text" class="text"></article></main>
+
+  <footer class="player">
+    <div class="bar" id="bar"><i id="barFill"></i></div>
+    <div class="times"><span id="tNow">0:00</span><span id="tLeft"></span></div>
+    <div class="controls">
+      <button class="pill-btn" id="speedBtn">1×</button>
+      <button class="icon-btn big" id="prevBtn" aria-label="Frase precedente"><svg viewBox="0 0 24 24"><path d="M11.5 6 4 12l7.5 6V6Z M20 6l-7.5 6 7.5 6V6Z" class="fill"/></svg></button>
+      <button class="play-btn" id="playBtn" aria-label="Riproduci">
+        <svg viewBox="0 0 24 24" class="i-play"><path d="M8 5.5v13a1 1 0 0 0 1.5.9l10.4-6.5a1 1 0 0 0 0-1.8L9.5 4.6A1 1 0 0 0 8 5.5Z" class="fill"/></svg>
+        <svg viewBox="0 0 24 24" class="i-pause"><rect x="6.5" y="5" width="4" height="14" rx="1.2" class="fill"/><rect x="13.5" y="5" width="4" height="14" rx="1.2" class="fill"/></svg>
+      </button>
+      <button class="icon-btn big" id="nextBtn" aria-label="Frase successiva"><svg viewBox="0 0 24 24"><path d="M12.5 6 20 12l-7.5 6V6Z M4 6l7.5 6L4 18V6Z" class="fill"/></svg></button>
+      <button class="icon-btn" id="markBtn" aria-label="Segnalibro"><svg viewBox="0 0 24 24"><path d="M7 4h10a1 1 0 0 1 1 1v15l-6-4-6 4V5a1 1 0 0 1 1-1Z"/></svg></button>
+    </div>
+  </footer>
+</section>
+
+<!-- ===================== fogli ===================== -->
+<div class="sheet-back" id="sheetBack" hidden></div>
+<div class="sheet" id="tocSheet" hidden>
+  <div class="grab"></div>
+  <h3>Capitoli</h3>
+  <div id="tocList" class="toc"></div>
+  <h3 id="bmHead">Segnalibri</h3>
+  <div id="bmList" class="toc"></div>
+</div>
+<div class="sheet" id="optSheet" hidden>
+  <div class="grab"></div>
+  <h3>Lettura</h3>
+  <div class="group">
+    <div class="row"><span>Dimensione testo</span><div class="stepper"><button id="fontMinus">A−</button><button id="fontPlus">A+</button></div></div>
+    <div class="row"><span>Segui la parola letta</span><label class="switch"><input type="checkbox" id="optWord"><i></i></label></div>
+    <div class="row"><span>Timer</span><div class="segmented" id="sleepSeg"><button data-v="0">No</button><button data-v="15">15′</button><button data-v="30">30′</button><button data-v="60">60′</button><button data-v="-1">Cap.</button></div></div>
+  </div>
+  <h3>Libro</h3>
+  <div class="group">
+    <div class="row"><span id="bookInfo"></span></div>
+    <div class="row"><button class="danger-btn" id="delBtn">Elimina dal telefono</button></div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+<div class="busy" id="busy" hidden><div class="busy-card"><div class="spinner"></div><div id="busyMsg">Importo…</div><div class="pbar"><i id="busyBar"></i></div></div></div>
+
+<script src="fflate.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

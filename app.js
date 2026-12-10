@@ -1,0 +1,479 @@
+/* Lettore per iPhone: apre i pacchetti .lettore esportati dal Lettore PDF e li legge seguendo il testo.
+   Tutto resta sul telefono (IndexedDB): niente account, niente server, funziona anche offline. */
+"use strict";
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const fmt = (t) => { t = Math.max(0, Math.floor(t || 0)); const h = Math.floor(t / 3600), m = Math.floor(t / 60) % 60, s = t % 60; return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(s).padStart(2, "0"); };
+const store = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* spazio pieno: pazienza */ } },
+};
+function toast(msg, ms = 2200) {
+  const t = $("#toast"); t.textContent = msg; t.classList.add("show");
+  clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove("show"), ms);
+}
+
+/* ============================================================ archivio (IndexedDB) */
+const DB = {
+  db: null,
+  open() {
+    if (this.db) return Promise.resolve(this.db);
+    return new Promise((res, rej) => {
+      const r = indexedDB.open("lettore", 1);
+      r.onupgradeneeded = () => { r.result.createObjectStore("books", { keyPath: "id" }); r.result.createObjectStore("files"); };
+      r.onsuccess = () => { this.db = r.result; res(this.db); };
+      r.onerror = () => rej(r.error);
+    });
+  },
+  async tx(stores, mode, fn) {
+    const db = await this.open();
+    return new Promise((res, rej) => {
+      const t = db.transaction(stores, mode);
+      let out;
+      Promise.resolve(fn(t)).then((v) => (out = v));
+      t.oncomplete = () => res(out); t.onerror = () => rej(t.error); t.onabort = () => rej(t.error);
+    });
+  },
+  req(r) { return new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }); },
+  books() { return this.tx(["books"], "readonly", (t) => this.req(t.objectStore("books").getAll())); },
+  book(id) { return this.tx(["books"], "readonly", (t) => this.req(t.objectStore("books").get(id))); },
+  file(key) { return this.tx(["files"], "readonly", (t) => this.req(t.objectStore("files").get(key))); },
+  putFile(key, blob) { return this.tx(["files"], "readwrite", (t) => { t.objectStore("files").put(blob, key); }); },
+  putBook(b) { return this.tx(["books"], "readwrite", (t) => { t.objectStore("books").put(b); }); },
+  async del(id) {
+    const b = await this.book(id);
+    await this.tx(["books", "files"], "readwrite", (t) => {
+      t.objectStore("books").delete(id);
+      for (const c of b?.book.chapters || []) t.objectStore("files").delete(id + "/" + c.file);
+      t.objectStore("files").delete(id + "/copertina.png");
+    });
+  },
+};
+
+/* ============================================================ importazione del pacchetto .lettore */
+function busy(msg, p) {
+  $("#busy").hidden = msg == null;
+  if (msg != null) { $("#busyMsg").textContent = msg; $("#busyBar").style.width = Math.round((p || 0) * 100) + "%"; }
+}
+
+async function importFile(file) {
+  busy("Apro il pacchetto…", 0);
+  try {
+    const files = await unzipStream(file, (p) => busy("Copio l'audio sul telefono…", p * 0.9));
+    const j = files["libro.json"];
+    if (!j) throw new Error("Questo file non è un pacchetto del Lettore.");
+    const book = JSON.parse(await j.text());
+    if (book.format !== "lettore-telefono") throw new Error("Formato non riconosciuto.");
+    busy("Salvo…", 0.92);
+    let size = 0;
+    for (const [name, blob] of Object.entries(files)) {
+      if (name === "libro.json") continue;
+      const type = name.endsWith(".m4a") ? "audio/mp4" : name.endsWith(".png") ? "image/png" : "";
+      const b = type ? new Blob([blob], { type }) : blob;
+      size += b.size;
+      await DB.putFile(book.id + "/" + name, b);
+    }
+    const old = await DB.book(book.id);
+    await DB.putBook({ id: book.id, title: book.title, book, added: Date.now(), size });
+    if (!old) {               // primo arrivo: segnalibri e punto di lettura del PC
+      store.set("bm:" + book.id, book.bookmarks || []);
+      const ch = book.chapters.findIndex((c) => c.items.some((it) => it.id === book.cursor && it.a != null));
+      if (ch >= 0) store.set("pos:" + book.id, { ch, t: book.chapters[ch].items.find((it) => it.id === book.cursor).a });
+    }
+    try { await navigator.storage?.persist?.(); } catch (e) { /* facoltativo */ }
+    busy(null);
+    toast(old ? "Libro aggiornato" : "Libro aggiunto");
+    await showLibrary();
+  } catch (e) {
+    busy(null);
+    alert("Non riesco ad aprire il file: " + (e.message || e));
+  }
+}
+
+/* Decompressione a pezzi: anche un pacchetto di qualche centinaio di MB non riempie la memoria del telefono. */
+function unzipStream(file, onProgress) {
+  return new Promise(async (resolve, reject) => {
+    const out = {}, parts = {}, pending = new Set();
+    let done = false, read = 0;
+    const finish = () => { if (done && pending.size === 0) resolve(out); };
+    const uz = new fflate.Unzip((f) => {
+      parts[f.name] = []; pending.add(f.name);
+      f.ondata = (err, chunk, final) => {
+        if (err) return reject(err);
+        parts[f.name].push(chunk);
+        if (final) { out[f.name] = new Blob(parts[f.name]); delete parts[f.name]; pending.delete(f.name); finish(); }
+      };
+      f.start();
+    });
+    uz.register(fflate.UnzipInflate);
+    try {
+      const reader = file.stream().getReader();
+      for (;;) {
+        const { value, done: end } = await reader.read();
+        if (end) { uz.push(new Uint8Array(0), true); break; }
+        uz.push(value); read += value.length; onProgress(read / file.size);
+      }
+      done = true; finish();
+    } catch (e) { reject(e); }
+  });
+}
+
+/* ============================================================ libreria */
+async function showLibrary() {
+  stopPlayback();
+  $("#readView").hidden = true; $("#libView").hidden = false;
+  const books = (await DB.books()).sort((a, b) => (store.get("opened:" + b.id, 0) - store.get("opened:" + a.id, 0)) || b.added - a.added);
+  $("#libEmpty").hidden = books.length > 0;
+  $("#libList").innerHTML = books.map((b) => {
+    const total = b.book.chapters.reduce((s, c) => s + c.dur, 0);
+    const pos = store.get("pos:" + b.id, { ch: 0, t: 0 });
+    const done = b.book.chapters.slice(0, pos.ch).reduce((s, c) => s + c.dur, 0) + (pos.t || 0);
+    const p = total ? Math.min(1, done / total) : 0;
+    return `<button class="book" data-id="${esc(b.id)}"><img src="icon-192.png" alt=""><div style="flex:1;min-width:0">
+      <div class="bt">${esc(b.title)}</div><div class="bs">${b.book.chapters.length} ${b.book.chapters.length === 1 ? "capitolo" : "capitoli"} · ${fmt(total)} · ${Math.round(p * 100)}% ascoltato</div>
+      <div class="bp"><i style="width:${p * 100}%"></i></div></div></button>`;
+  }).join("");
+  document.querySelectorAll(".book").forEach((el) => (el.onclick = () => openBook(el.dataset.id)));
+  try {
+    const e = await navigator.storage?.estimate?.();
+    if (e) $("#storageInfo").textContent = `Spazio usato: ${(e.usage / 1e6).toFixed(0)} MB`;
+  } catch (e) { /* facoltativo */ }
+}
+$("#addBtn").onclick = $("#addBtn2").onclick = () => $("#fileIn").click();
+$("#fileIn").onchange = (e) => { const f = e.target.files[0]; e.target.value = ""; if (f) importFile(f); };
+
+/* ============================================================ lettura */
+const R = {
+  id: null, book: null, ch: 0, audio: new Audio(), url: null, timed: [], byId: new Map(),
+  cur: null, playing: false, pausedAt: 0, speed: store.get("speed", 1), raf: 0,
+  sleep: { mode: 0, until: 0 }, wl: { id: null, spans: null, on: -1 }, userScrollUntil: 0,
+};
+R.audio.preload = "auto";
+
+async function openBook(id) {
+  const rec = await DB.book(id);
+  if (!rec) return;
+  R.id = id; R.book = rec.book;
+  store.set("opened:" + id, Date.now());
+  $("#libView").hidden = true; $("#readView").hidden = false;
+  $("#bookTitle").textContent = rec.title;
+  applyColors(R.book.colors || {});
+  render();
+  const pos = store.get("pos:" + id, { ch: 0, t: 0 });
+  await loadChapter(Math.min(pos.ch || 0, R.book.chapters.length - 1), pos.t || 0);
+  updateUi(true);
+}
+$("#backBtn").onclick = () => showLibrary();
+
+function applyColors(c) {
+  const hexA = (h, a) => { const n = parseInt((h || "").slice(1), 16); return isNaN(n) ? null : `rgba(${n >> 16 & 255},${n >> 8 & 255},${n & 255},${a})`; };
+  if (c.key) document.documentElement.style.setProperty("--key", hexA(c.key, matchMedia("(prefers-color-scheme: dark)").matches ? 0.26 : 0.38));
+  if (c.imp) document.documentElement.style.setProperty("--imp", c.imp);
+}
+
+function render() {
+  const html = [], bms = new Set(store.get("bm:" + R.id, []));
+  R.byId = new Map(); R.timedAll = [];
+  R.book.chapters.forEach((c, ci) => {
+    html.push(`<section data-ch="${ci}">`);
+    let para = null;
+    const closeP = () => { if (para !== null) { html.push("</p>"); para = null; } };
+    for (const it of c.items) {
+      if (it.a != null) R.byId.set(it.id, { ch: ci, it });
+      if (it.k === "heading" || it.k === "subheading") {
+        closeP();
+        const tag = it.k === "heading" ? "h2" : "h3";
+        html.push(`<${tag} data-id="${it.id}">${esc(it.t)}</${tag}>`);
+        continue;
+      }
+      if (it.p !== para) { closeP(); html.push("<p>"); para = it.p; }
+      const cls = ["s"];
+      if (it.i === 2) cls.push("imp2"); else if (it.i === 1) cls.push("imp1");
+      if (bms.has(it.id)) cls.push("bm");
+      html.push(`<span class="${cls.join(" ")}" data-id="${it.id}">${esc(it.t)}</span> `);
+    }
+    closeP();
+    const ex = c.extra || [];
+    for (const it of ex) R.byId.set(it.id, { ch: ci, it });
+    const sum = ex.find((x) => x.k === "summary");
+    if (sum) {
+      const terms = (c.terms || []).length ? `<div class="terms">${c.terms.map((t) => `<span>${esc(t)}</span>`).join("")}</div>` : "";
+      html.push(`<div class="card" data-id="${sum.id}"><div class="label">Ripasso</div><p>${esc(sum.t)}</p>${terms}</div>`);
+    }
+    const qs = ex.filter((x) => x.k === "question");
+    if (qs.length) {
+      html.push(`<div class="card"><div class="label">Domande di ripasso</div>`);
+      for (const q of qs) {
+        const a = ex.find((x) => x.id === q.id + 1);
+        html.push(`<div class="qa"><div class="q" data-id="${q.id}">${esc(q.t)}</div>` +
+          (a ? `<div class="a" data-id="${a.id}"><button>Mostra la risposta</button><span>${esc(a.t)}</span></div>` : "") + "</div>");
+      }
+      html.push("</div>");
+    }
+    html.push("</section>");
+  });
+  $("#text").innerHTML = html.join("");
+  R.wl = { id: null, spans: null, on: -1 };
+}
+
+/* frasi con audio di un capitolo, in ordine di tempo */
+function timedOf(ci) {
+  const out = [];
+  for (const [id, v] of R.byId) if (v.ch === ci) out.push(v.it);
+  return out.sort((a, b) => a.a - b.a);
+}
+
+async function loadChapter(ci, t = 0, play = false) {
+  R.ch = ci;
+  R.timed = timedOf(ci);
+  const c = R.book.chapters[ci];
+  $("#chapTitle").textContent = c.title;
+  const blob = await DB.file(R.id + "/" + c.file);
+  if (!blob) { toast("Audio del capitolo mancante: reimporta il pacchetto"); return; }
+  if (R.url) URL.revokeObjectURL(R.url);
+  R.url = URL.createObjectURL(blob);
+  R.audio.src = R.url;
+  R.audio.playbackRate = R.speed;
+  await new Promise((res) => { R.audio.onloadedmetadata = res; R.audio.onerror = res; setTimeout(res, 4000); });
+  try { R.audio.currentTime = t; } catch (e) { /* si riprova al play */ }
+  R.audio.playbackRate = R.speed;
+  mediaSession();
+  if (play) doPlay();
+  updateUi(true);
+}
+
+function itemAt(t) {
+  const a = R.timed;
+  let lo = 0, hi = a.length - 1, k = -1;
+  while (lo <= hi) { const m = (lo + hi) >> 1; if (a[m].a <= t + 0.02) { k = m; lo = m + 1; } else hi = m - 1; }
+  return k >= 0 ? a[k] : a[0];
+}
+
+function elFor(id) { return document.querySelector(`#text [data-id="${id}"]`); }
+
+function updateUi(scroll = false) {
+  const t = R.audio.currentTime || 0;
+  const it = itemAt(t);
+  if (it && (it.id !== R.cur || scroll)) {
+    const prev = R.cur;
+    R.cur = it.id;
+    if (prev != null && prev !== it.id) { elFor(prev)?.classList.remove("cur"); wordsOff(); }
+    const el = elFor(it.id);
+    if (el) {
+      el.classList.add("cur");
+      if (el.classList.contains("a")) el.classList.add("shown");
+      if (Date.now() > R.userScrollUntil) {
+        const sc = $("#scroller"), r = el.getBoundingClientRect(), sr = sc.getBoundingClientRect();
+        if (scroll || r.top < sr.top + 60 || r.bottom > sr.bottom - 80)
+          sc.scrollTo({ top: sc.scrollTop + r.top - sr.top - sc.clientHeight * 0.33, behavior: scroll ? "auto" : "smooth" });
+      }
+    }
+    $("#markBtn").classList.toggle("on", store.get("bm:" + R.id, []).includes(it.id));
+    document.querySelectorAll("#tocList button").forEach((b) => b.classList.toggle("cur", +b.dataset.ch === R.ch));
+  }
+  if (it && R.wl.id !== it.id) wordsOn(it);
+  if (R.wl.spans) {                                  // parola che si sta ascoltando
+    const w = R.wl.w;
+    let k = -1;
+    for (let i = 0; i < w.length; i++) { if (w[i][0] <= t + 0.03) k = i; else break; }
+    if (k >= 0 && t > w[k][1] + 0.35) k = -1;
+    if (k !== R.wl.on) { R.wl.spans[R.wl.on]?.classList.remove("on"); R.wl.spans[k]?.classList.add("on"); R.wl.on = k; }
+  }
+  const dur = R.book.chapters[R.ch].dur || R.audio.duration || 1;
+  $("#barFill").style.width = Math.min(100, (t / dur) * 100) + "%";
+  $("#tNow").textContent = fmt(t);
+  $("#tLeft").textContent = "-" + fmt((dur - t) / R.speed);
+}
+
+function wordsOff() {
+  const el = R.wl.el;
+  if (el && el.dataset.txt != null) { el.textContent = el.dataset.txt; delete el.dataset.txt; }
+  R.wl = { id: null, spans: null, on: -1 };
+}
+function wordsOn(it) {
+  wordsOff();
+  R.wl.id = it.id;
+  if (!store.get("followWord", true) || !it.w) return;
+  const el = elFor(it.id);
+  if (!el || !el.matches(".s, h2, h3")) return;
+  const text = el.textContent, toks = text.trim().split(/\s+/);
+  if (toks.length !== it.w.length) return;
+  el.dataset.txt = text;
+  el.innerHTML = toks.map((t) => `<span class="w">${esc(t)}</span>`).join(" ");
+  R.wl = { id: it.id, el, spans: el.querySelectorAll(".w"), w: it.w, on: -1 };
+}
+
+function loop() {
+  updateUi();
+  checkSleep();
+  if (R.playing) R.raf = requestAnimationFrame(loop);
+}
+let saveT = 0;
+R.audio.ontimeupdate = () => {
+  if (Date.now() - saveT > 2000) { saveT = Date.now(); savePos(); }
+  if (document.hidden) { updateUi(); checkSleep(); }      // schermo spento: niente animazioni, ma il timer conta
+};
+R.audio.onended = async () => {
+  savePos();
+  if (R.sleep.mode === -1) { setSleep(0); doPause(); toast("Fine del capitolo: lettura in pausa 🌙"); return; }
+  if (R.ch + 1 < R.book.chapters.length) await loadChapter(R.ch + 1, 0, true);
+  else { doPause(); toast("Fine del libro 🎉"); }
+};
+function savePos() { if (R.id) store.set("pos:" + R.id, { ch: R.ch, t: R.audio.currentTime || 0 }); }
+
+async function doPlay() {
+  if (!R.id) return;
+  const cur = R.byId.get(R.cur)?.it;
+  if (R.pausedAt && Date.now() - R.pausedAt > 30000 && cur) R.audio.currentTime = cur.a;   // pausa lunga: da inizio frase
+  R.pausedAt = 0;
+  R.audio.playbackRate = R.speed;
+  try { await R.audio.play(); } catch (e) { toast("Tocca di nuovo ▶︎"); return; }
+  R.playing = true; document.body.classList.add("playing");
+  cancelAnimationFrame(R.raf); loop();
+}
+function doPause() {
+  R.audio.pause(); R.playing = false; R.pausedAt = Date.now();
+  document.body.classList.remove("playing"); savePos(); updateUi();
+}
+function stopPlayback() { if (R.playing) doPause(); }
+$("#playBtn").onclick = () => (R.playing ? doPause() : doPlay());
+
+async function seekItem(id, play) {
+  const v = R.byId.get(id);
+  if (!v) return;
+  if (v.ch !== R.ch) await loadChapter(v.ch, v.it.a, play ?? R.playing);
+  else { R.audio.currentTime = v.it.a; if (play) doPlay(); }
+  R.userScrollUntil = 0;
+  updateUi(true);
+}
+function stepSentence(dir) {
+  const t = R.audio.currentTime || 0, it = itemAt(t);
+  let k = R.timed.indexOf(it);
+  if (dir < 0 && it && t - it.a > 1.5) k += 1;          // come i lettori audio: prima torna a inizio frase
+  k += dir;
+  if (k < 0 && R.ch > 0) { const p = timedOf(R.ch - 1); return seekItem(p[p.length - 1].id); }
+  if (k >= R.timed.length && R.ch + 1 < R.book.chapters.length) return seekItem(timedOf(R.ch + 1)[0].id);
+  k = Math.max(0, Math.min(R.timed.length - 1, k));
+  seekItem(R.timed[k].id);
+}
+$("#prevBtn").onclick = () => stepSentence(-1);
+$("#nextBtn").onclick = () => stepSentence(1);
+
+$("#text").addEventListener("click", (e) => {
+  const sa = e.target.closest(".a button");
+  if (sa) { sa.parentElement.classList.add("shown"); return; }
+  const el = e.target.closest("[data-id]");
+  if (el && R.byId.has(+el.dataset.id)) seekItem(+el.dataset.id);
+});
+["touchmove", "wheel"].forEach((ev) => $("#scroller").addEventListener(ev, () => { R.userScrollUntil = Date.now() + 5000; }, { passive: true }));
+
+/* barra: tocca o trascina per spostarti nel capitolo */
+(() => {
+  const bar = $("#bar");
+  const seek = (x) => {
+    const r = bar.getBoundingClientRect(), dur = R.book.chapters[R.ch].dur || R.audio.duration;
+    R.audio.currentTime = Math.max(0, Math.min(1, (x - r.left) / r.width)) * dur;
+    R.userScrollUntil = 0; updateUi(true);
+  };
+  bar.addEventListener("pointerdown", (e) => { bar.setPointerCapture(e.pointerId); seek(e.clientX); });
+  bar.addEventListener("pointermove", (e) => { if (e.buttons) seek(e.clientX); });
+})();
+
+const SPEEDS = [1, 1.1, 1.25, 1.5, 0.9];
+function setSpeed(v) {
+  R.speed = v; store.set("speed", v); R.audio.playbackRate = v;
+  $("#speedBtn").textContent = String(v).replace(".", ",") + "×";
+}
+$("#speedBtn").onclick = () => setSpeed(SPEEDS[(SPEEDS.indexOf(R.speed) + 1) % SPEEDS.length]);
+setSpeed(SPEEDS.includes(R.speed) ? R.speed : 1);
+
+/* segnalibri */
+$("#markBtn").onclick = () => {
+  if (R.cur == null) return;
+  const bms = new Set(store.get("bm:" + R.id, []));
+  const on = !bms.has(R.cur);
+  on ? bms.add(R.cur) : bms.delete(R.cur);
+  store.set("bm:" + R.id, [...bms]);
+  elFor(R.cur)?.classList.toggle("bm", on);
+  $("#markBtn").classList.toggle("on", on);
+  toast(on ? "Segnalibro aggiunto" : "Segnalibro tolto", 1200);
+};
+
+/* timer: ci si ferma sempre a fine frase */
+function setSleep(m) {
+  R.sleep = { mode: m, until: m > 0 ? Date.now() + m * 60000 : 0 };
+  document.querySelectorAll("#sleepSeg button").forEach((b) => b.classList.toggle("on", +b.dataset.v === m));
+}
+function checkSleep() {
+  if (R.sleep.mode > 0 && Date.now() >= R.sleep.until && R.playing) {
+    const it = R.byId.get(R.cur)?.it;
+    if (!it || R.audio.currentTime >= it.b - 0.05) { setSleep(0); doPause(); toast("Timer: lettura in pausa 🌙", 3000); }
+  }
+}
+document.querySelectorAll("#sleepSeg button").forEach((b) => (b.onclick = () => {
+  setSleep(+b.dataset.v);
+  const m = +b.dataset.v;
+  toast(m === 0 ? "Timer spento" : m === -1 ? "Mi fermo a fine capitolo" : `Mi fermo tra ${m} minuti, a fine frase`);
+}));
+setSleep(0);
+
+/* fogli: capitoli, segnalibri, opzioni */
+function openSheet(id) { $("#sheetBack").hidden = false; $(id).hidden = false; }
+function closeSheets() { $("#sheetBack").hidden = true; document.querySelectorAll(".sheet").forEach((s) => (s.hidden = true)); }
+$("#sheetBack").onclick = closeSheets;
+$("#tocBtn").onclick = () => {
+  $("#tocList").innerHTML = R.book.chapters.map((c, i) =>
+    `<button data-ch="${i}" class="${i === R.ch ? "cur" : ""}"><span class="n">${i + 1}</span><span>${esc(c.title)}</span><span class="d">${fmt(c.dur)}</span></button>`).join("");
+  document.querySelectorAll("#tocList button").forEach((b) => (b.onclick = async () => {
+    closeSheets(); await loadChapter(+b.dataset.ch, 0, R.playing); R.userScrollUntil = 0; updateUi(true);
+  }));
+  const bms = store.get("bm:" + R.id, []).filter((id) => R.byId.has(id));
+  $("#bmHead").hidden = $("#bmList").hidden = !bms.length;
+  $("#bmList").innerHTML = bms.map((id) => {
+    const t = R.byId.get(id).it.t;
+    return `<button data-id="${id}"><span>${esc(t.length > 90 ? t.slice(0, 88) + "…" : t)}</span></button>`;
+  }).join("");
+  document.querySelectorAll("#bmList button").forEach((b) => (b.onclick = () => { closeSheets(); seekItem(+b.dataset.id); }));
+  openSheet("#tocSheet");
+};
+$("#optBtn").onclick = () => {
+  const b = R.book;
+  $("#bookInfo").textContent = `${b.chapters.length} capitoli · ${fmt(b.chapters.reduce((s, c) => s + c.dur, 0))} · preparato il ${b.made || "?"}`;
+  $("#optWord").checked = store.get("followWord", true);
+  openSheet("#optSheet");
+};
+$("#optWord").onchange = (e) => { store.set("followWord", e.target.checked); wordsOff(); updateUi(); };
+function setFont(px) { px = Math.max(15, Math.min(28, px)); store.set("font", px); document.documentElement.style.setProperty("--read-size", px + "px"); }
+setFont(store.get("font", 19));
+$("#fontMinus").onclick = () => setFont(store.get("font", 19) - 1);
+$("#fontPlus").onclick = () => setFont(store.get("font", 19) + 1);
+$("#delBtn").onclick = async () => {
+  if (!confirm("Eliminare questo libro dal telefono? Sul PC resta.")) return;
+  closeSheets(); const id = R.id; stopPlayback(); R.id = null;
+  await DB.del(id); localStorage.removeItem("pos:" + id); localStorage.removeItem("bm:" + id);
+  showLibrary();
+};
+
+/* comandi dalla schermata di blocco e dalle cuffie */
+function mediaSession() {
+  if (!("mediaSession" in navigator)) return;
+  const c = R.book.chapters[R.ch];
+  navigator.mediaSession.metadata = new MediaMetadata({
+    title: c.title, artist: R.book.title, album: "Lettore",
+    artwork: [{ src: "icon-512.png", sizes: "512x512", type: "image/png" }],
+  });
+  const h = {
+    play: () => doPlay(), pause: () => doPause(),
+    previoustrack: () => stepSentence(-1), nexttrack: () => stepSentence(1),
+    seekbackward: () => { R.audio.currentTime = Math.max(0, R.audio.currentTime - 15); },
+    seekforward: () => { R.audio.currentTime = R.audio.currentTime + 15; },
+    seekto: (d) => { R.audio.currentTime = d.seekTime; },
+  };
+  for (const [k, f] of Object.entries(h)) { try { navigator.mediaSession.setActionHandler(k, f); } catch (e) { /* non supportato */ } }
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { updateUi(true); if (R.playing) { cancelAnimationFrame(R.raf); loop(); } } else savePos(); });
+window.addEventListener("pagehide", savePos);
+
+/* app installabile e utilizzabile offline */
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+showLibrary();
