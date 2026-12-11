@@ -118,6 +118,82 @@ function unzipStream(file, onProgress) {
   });
 }
 
+/* ============================================================ ripasso distanziato
+   Ogni domanda ascoltata entra nel mazzo del libro e torna nei giorni giusti: chi la sa la rivede sempre più
+   in là (1, 3, 7, 14, 30, 60 giorni), chi non la sa la rivede domani. Con una data d'esame l'intervallo non
+   supera il 20% circa dei giorni che mancano (Cepeda e altri 2008), così tutto è ripassato prima della prova. */
+const Review = {
+  STEPS: [1, 3, 7, 14, 30, 60],
+  deck(id) { return store.get("deck:" + id, {}); },
+  save(id, d) { store.set("deck:" + id, d); },
+  day(t = Date.now()) { const d = new Date(t); d.setHours(4, 0, 0, 0); return d.getTime(); },
+  cap(id) {
+    const ex = store.get("exam:" + id, "");
+    if (!ex) return Infinity;
+    const days = (Date.parse(ex + "T12:00:00") - Date.now()) / 864e5;
+    return days > 0 ? Math.max(1, Math.round(days * 0.2)) : Infinity;
+  },
+  seen(id, qid) {
+    const d = this.deck(id);
+    if (!d[qid]) { d[qid] = { box: 0, due: this.day() + 864e5, n: 0, ok: 0 }; this.save(id, d); }
+  },
+  answer(id, qid, ok) {
+    const d = this.deck(id), c = d[qid] || { box: 0, n: 0, ok: 0 };
+    c.box = ok ? Math.min(this.STEPS.length - 1, (c.n ? c.box + 1 : 1)) : 0;
+    const gap = ok ? Math.min(this.STEPS[c.box], this.cap(id)) : 1;
+    c.due = this.day() + gap * 864e5; c.n += 1; c.ok += ok ? 1 : 0; c.last = Date.now();
+    d[qid] = c; this.save(id, d);
+  },
+  due(id) { const d = this.deck(id), now = Date.now(); return Object.keys(d).filter((q) => d[q].due <= now).map(Number); },
+};
+
+/* domanda e risposta di un id, dal libro */
+function qaOf(book, qid) {
+  for (const c of book.chapters) {
+    const ex = c.extra || [];
+    const q = ex.find((x) => x.id === qid);
+    if (!q) continue;
+    const a = q.k === "prequestion" ? { t: q.answer || "" } : ex.find((x) => x.id === qid + 1);
+    return { q, a, chapter: c.title };
+  }
+  return null;
+}
+
+let RV = null;      // sessione di ripasso in corso
+async function openReview(id) {
+  const rec = await DB.book(id);
+  if (!rec) return;
+  const list = Review.due(id).map((q) => ({ qid: q, ...qaOf(rec.book, q) })).filter((x) => x.q);
+  if (!list.length) { toast("Niente da ripassare oggi 🎉"); return; }
+  RV = { id, list, i: 0, ok: 0, again: [] };
+  showCard();
+  openSheet("#revSheet");
+}
+function showCard() {
+  const c = RV.list[RV.i];
+  $("#revCount").textContent = `${RV.i + 1} di ${RV.list.length}`;
+  $("#revChapter").textContent = c.chapter;
+  $("#revQ").textContent = c.q.t;
+  $("#revA").textContent = c.a?.t || "";
+  $("#revA").hidden = true; $("#revShow").hidden = false; $("#revJudge").hidden = true;
+}
+$("#revShow").onclick = () => { $("#revA").hidden = false; $("#revShow").hidden = true; $("#revJudge").hidden = false; };
+document.querySelectorAll("#revJudge button").forEach((b) => (b.onclick = () => {
+  const c = RV.list[RV.i], ok = b.dataset.ok === "1";
+  Review.answer(RV.id, c.qid, ok);
+  if (ok) RV.ok++; else RV.again.push(c);
+  RV.i++;
+  if (RV.i < RV.list.length) return showCard();
+  if (RV.again.length) {              // quelle sbagliate si riprovano subito, una volta, prima di chiudere
+    RV.list = RV.again; RV.again = []; RV.i = 0;
+    toast("Riproviamo quelle che non sapevi");
+    return showCard();
+  }
+  closeSheets();
+  toast(`Ripasso finito: ${RV.ok} giuste al primo colpo`);
+  if (!$("#libView").hidden) showLibrary();
+}));
+
 /* ============================================================ libreria */
 async function showLibrary() {
   stopPlayback();
@@ -129,11 +205,15 @@ async function showLibrary() {
     const pos = store.get("pos:" + b.id, { ch: 0, t: 0 });
     const done = b.book.chapters.slice(0, pos.ch).reduce((s, c) => s + c.dur, 0) + (pos.t || 0);
     const p = total ? Math.min(1, done / total) : 0;
+    const due = Review.due(b.id).length;
     return `<button class="book" data-id="${esc(b.id)}"><img src="icon-192.png" alt=""><div style="flex:1;min-width:0">
-      <div class="bt">${esc(b.title)}</div><div class="bs">${b.book.chapters.length} ${b.book.chapters.length === 1 ? "capitolo" : "capitoli"} · ${fmt(total)} · ${Math.round(p * 100)}% ascoltato</div>
+      <div class="bt">${esc(b.title)}</div>${due ? `<span class="due" data-rev="${esc(b.id)}">${due} da ripassare oggi</span>` : ""}<div class="bs">${b.book.chapters.length} ${b.book.chapters.length === 1 ? "capitolo" : "capitoli"} · ${fmt(total)} · ${Math.round(p * 100)}% ascoltato</div>
       <div class="bp"><i style="width:${p * 100}%"></i></div></div></button>`;
   }).join("");
-  document.querySelectorAll(".book").forEach((el) => (el.onclick = () => openBook(el.dataset.id)));
+  document.querySelectorAll(".book").forEach((el) => (el.onclick = (e) => {
+    const r = e.target.closest("[data-rev]");
+    if (r) openReview(r.dataset.rev); else openBook(el.dataset.id);
+  }));
   try {
     const e = await navigator.storage?.estimate?.();
     if (e) $("#storageInfo").textContent = `Spazio usato: ${(e.usage / 1e6).toFixed(0)} MB`;
@@ -174,16 +254,31 @@ function applyColors(c) {
 function render() {
   const html = [], bms = new Set(store.get("bm:" + R.id, []));
   R.byId = new Map(); R.timedAll = [];
+  const judge = (q) => `<div class="judge" data-q="${q.id}"><button data-ok="1">La sapevo</button><button data-ok="0">Non la sapevo</button></div>`;
+  const qa = (q, a, withJudge) => `<div class="qa"><div class="q" data-id="${q.id}">${esc(q.t)}</div>` +
+    (a ? `<div class="a" ${a.id != null ? `data-id="${a.id}"` : ""}><button>Mostra la risposta</button><span>${esc(a.t)}</span></div>` : "") +
+    (withJudge ? judge(q) : "") + "</div>";
   R.book.chapters.forEach((c, ci) => {
     html.push(`<section data-ch="${ci}">`);
     let para = null;
     const closeP = () => { if (para !== null) { html.push("</p>"); para = null; } };
+    const ex = c.extra || [];
+    const pre = ex.filter((x) => x.k === "prequestion");
+    const preCard = pre.length ? `<div class="card study"><div class="label">Prima di ascoltare: prova a rispondere</div>${pre.map((q) => qa(q, { t: q.answer || "" }, false)).join("")}</div>` : "";
+    let preDone = !preCard;
+    const mids = new Map();
+    for (const q of ex.filter((x) => x.k === "mquestion")) {
+      if (!mids.has(q.after)) mids.set(q.after, []);
+      mids.get(q.after).push(q);
+    }
+    const midCard = (list) => `<div class="card study mid"><div class="label">Una domanda veloce</div>${list.map((q) => qa(q, ex.find((x) => x.id === q.id + 1), true)).join("")}</div>`;
     for (const it of c.items) {
       if (it.a != null) R.byId.set(it.id, { ch: ci, it });
       if (it.k === "heading" || it.k === "subheading") {
         closeP();
         const tag = it.k === "heading" ? "h2" : "h3";
         html.push(`<${tag} data-id="${it.id}">${esc(it.t)}</${tag}>`);
+        if (!preDone && it.k === "heading") { html.push(preCard); preDone = true; }
         continue;
       }
       if (it.p !== para) { closeP(); html.push("<p>"); para = it.p; }
@@ -191,9 +286,11 @@ function render() {
       if (it.i === 2) cls.push("imp2"); else if (it.i === 1) cls.push("imp1");
       if (bms.has(it.id)) cls.push("bm");
       html.push(`<span class="${cls.join(" ")}" data-id="${it.id}">${esc(it.t)}</span> `);
+      if (mids.has(it.id)) { closeP(); html.push(midCard(mids.get(it.id))); mids.delete(it.id); }
     }
     closeP();
-    const ex = c.extra || [];
+    for (const rest of mids.values()) html.push(midCard(rest));
+    if (!preDone) html.push(preCard);
     for (const it of ex) R.byId.set(it.id, { ch: ci, it });
     const sum = ex.find((x) => x.k === "summary");
     if (sum) {
@@ -205,10 +302,15 @@ function render() {
       html.push(`<div class="card"><div class="label">Domande di ripasso</div>`);
       for (const q of qs) {
         const a = ex.find((x) => x.id === q.id + 1);
-        html.push(`<div class="qa"><div class="q" data-id="${q.id}">${esc(q.t)}</div>` +
-          (a ? `<div class="a" data-id="${a.id}"><button>Mostra la risposta</button><span>${esc(a.t)}</span></div>` : "") + "</div>");
+        html.push(qa(q, a, true));
       }
       html.push("</div>");
+    }
+    const deep = ex.filter((x) => x.k === "deep");
+    if (deep.length) {
+      html.push(`<div class="card deep"><div class="label">Approfondimenti</div>` + deep.map((d) =>
+        `<div class="qa"><div class="q">${esc(d.title || "")}</div><p data-id="${d.id}">${esc(d.t)}</p>` +
+        (d.url ? `<div class="src">Fonte: <a href="${esc(d.url)}" target="_blank" rel="noopener">Wikipedia</a></div>` : "") + "</div>").join("") + "</div>");
     }
     html.push("</section>");
   });
@@ -258,6 +360,8 @@ function updateUi(scroll = false) {
     const prev = R.cur;
     R.cur = it.id;
     if (prev != null && prev !== it.id) { elFor(prev)?.classList.remove("cur"); wordsOff(); }
+    if (it.k === "answer" || it.k === "manswer") Review.seen(R.id, it.id - 1);
+    if (it.k === "prequestion") Review.seen(R.id, it.id);
     const el = elFor(it.id);
     if (el) {
       el.classList.add("cur");
@@ -362,6 +466,15 @@ $("#nextBtn").onclick = () => stepSentence(1);
 $("#text").addEventListener("click", (e) => {
   const sa = e.target.closest(".a button");
   if (sa) { sa.parentElement.classList.add("shown"); return; }
+  const jb = e.target.closest(".judge button");
+  if (jb) {
+    const box = jb.parentElement, qid = +box.dataset.q;
+    Review.answer(R.id, qid, jb.dataset.ok === "1");
+    box.innerHTML = jb.dataset.ok === "1" ? "<span>✓ Segnata: la rivedrai più avanti</span>" : "<span>Segnata: torna domani nel ripasso</span>";
+    box.closest(".qa").querySelector(".a")?.classList.add("shown");
+    return;
+  }
+  if (e.target.closest("a")) return;
   const el = e.target.closest("[data-id]");
   if (el && R.byId.has(+el.dataset.id)) seekItem(+el.dataset.id);
 });
@@ -440,8 +553,13 @@ $("#optBtn").onclick = () => {
   const b = R.book;
   $("#bookInfo").textContent = `${b.chapters.length} capitoli · ${fmt(b.chapters.reduce((s, c) => s + c.dur, 0))} · preparato il ${b.made || "?"}`;
   $("#optWord").checked = store.get("followWord", true);
+  $("#examDate").value = store.get("exam:" + R.id, "");
+  const n = Review.due(R.id).length, tot = Object.keys(Review.deck(R.id)).length;
+  $("#revInfo").textContent = tot ? `${tot} domande nel mazzo, ${n} da ripassare oggi` : "Le domande che ascolti entrano qui";
   openSheet("#optSheet");
 };
+$("#examDate").onchange = (e) => { store.set("exam:" + R.id, e.target.value); toast(e.target.value ? "Data d'esame salvata: i ripassi si adattano" : "Data d'esame tolta"); };
+$("#revBtn").onclick = () => { closeSheets(); openReview(R.id); };
 $("#optWord").onchange = (e) => { store.set("followWord", e.target.checked); wordsOff(); updateUi(); };
 function setFont(px) { px = Math.max(15, Math.min(28, px)); store.set("font", px); document.documentElement.style.setProperty("--read-size", px + "px"); }
 setFont(store.get("font", 19));

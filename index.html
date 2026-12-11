@@ -78,11 +78,25 @@
     <div class="row"><span>Segui la parola letta</span><label class="switch"><input type="checkbox" id="optWord"><i></i></label></div>
     <div class="row"><span>Timer</span><div class="segmented" id="sleepSeg"><button data-v="0">No</button><button data-v="15">15′</button><button data-v="30">30′</button><button data-v="60">60′</button><button data-v="-1">Cap.</button></div></div>
   </div>
+  <h3>Ripasso</h3>
+  <div class="group">
+    <div class="row"><span>Data dell'esame</span><input type="date" id="examDate"></div>
+    <div class="row"><span id="revInfo"></span><button class="link-btn" id="revBtn">Ripassa ora</button></div>
+  </div>
   <h3>Libro</h3>
   <div class="group">
     <div class="row"><span id="bookInfo"></span></div>
     <div class="row"><button class="danger-btn" id="delBtn">Elimina dal telefono</button></div>
   </div>
+</div>
+
+<div class="sheet review" id="revSheet" hidden>
+  <div class="grab"></div>
+  <div class="rev-top"><span id="revCount"></span><span id="revChapter"></span></div>
+  <div class="rev-q" id="revQ"></div>
+  <div class="rev-a" id="revA" hidden></div>
+  <button class="primary-btn wide" id="revShow">Mostra la risposta</button>
+  <div class="rev-judge" id="revJudge" hidden><button data-ok="0">Non la sapevo</button><button data-ok="1">La sapevo</button></div>
 </div>
 
 <div class="toast" id="toast"></div>

@@ -130,3 +130,26 @@ body.playing .play-btn .i-pause { display: block; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .pbar { height: 4px; border-radius: 2px; background: var(--line); margin-top: 12px; overflow: hidden; }
 .pbar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .2s; }
+
+/* modalità studio */
+.card.study .label { color: #af52de; }
+.card.mid { margin: .4em 0 1.2em; }
+.card.deep p { margin: 0 0 6px; }
+.card .src { font-size: 12px; color: var(--text-2); }
+.card .src a { color: var(--accent); }
+.judge { display: flex; gap: 8px; margin-top: 10px; }
+.judge button { flex: 1; padding: 8px 10px; border-radius: 10px; background: var(--line); font-size: 14px; }
+.judge button[data-ok="1"] { background: rgba(52,199,89,.16); color: #248a3d; }
+.judge span { font-size: 13px; color: var(--text-2); }
+.book .due { display: inline-block; margin-top: 4px; background: rgba(175,82,222,.14); color: #af52de; border-radius: 99px; padding: 2px 10px; font-size: 12px; font-weight: 600; }
+.link-btn { color: var(--accent); font-weight: 600; }
+#examDate { font: inherit; color: inherit; background: var(--line); border: 0; border-radius: 8px; padding: 6px 8px; }
+.sheet.review { min-height: 52vh; display: flex; flex-direction: column; gap: 14px; }
+.rev-top { display: flex; justify-content: space-between; font-size: 13px; color: var(--text-2); }
+.rev-q { font-size: 22px; font-weight: 600; line-height: 1.3; }
+.rev-a { font-family: var(--serif); font-size: 18px; line-height: 1.5; background: var(--surface); border-radius: 14px; padding: 14px 16px; }
+.primary-btn.wide { width: 100%; margin-top: auto; }
+.rev-judge { display: flex; gap: 10px; margin-top: auto; }
+.rev-judge button { flex: 1; padding: 14px; border-radius: 14px; font-weight: 600; font-size: 16px; }
+.rev-judge button[data-ok="0"] { background: rgba(255,59,48,.12); color: #ff3b30; }
+.rev-judge button[data-ok="1"] { background: rgba(52,199,89,.16); color: #248a3d; }
