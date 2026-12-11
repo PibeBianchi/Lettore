@@ -412,8 +412,19 @@ function loop() {
   checkSleep();
   if (R.playing) R.raf = requestAnimationFrame(loop);
 }
-let saveT = 0;
+let saveT = 0, statT = 0;
+/* minuti di ascolto per giorno (per le statistiche) */
+function countListening() {
+  const now = Date.now();
+  if (statT && R.playing && now - statT < 5000) {
+    const k = "stat:" + R.id, st = store.get(k, {}), day = new Date().toISOString().slice(0, 10);
+    st[day] = (st[day] || 0) + (now - statT) / 1000;
+    store.set(k, st);
+  }
+  statT = R.playing ? now : 0;
+}
 R.audio.ontimeupdate = () => {
+  countListening();
   if (Date.now() - saveT > 2000) { saveT = Date.now(); savePos(); }
   if (document.hidden) { updateUi(); checkSleep(); }      // schermo spento: niente animazioni, ma il timer conta
 };
@@ -554,10 +565,36 @@ $("#optBtn").onclick = () => {
   $("#bookInfo").textContent = `${b.chapters.length} capitoli · ${fmt(b.chapters.reduce((s, c) => s + c.dur, 0))} · preparato il ${b.made || "?"}`;
   $("#optWord").checked = store.get("followWord", true);
   $("#examDate").value = store.get("exam:" + R.id, "");
+  $("#statInfo").innerHTML = statsHtml(R.id);
   const n = Review.due(R.id).length, tot = Object.keys(Review.deck(R.id)).length;
   $("#revInfo").textContent = tot ? `${tot} domande nel mazzo, ${n} da ripassare oggi` : "Le domande che ascolti entrano qui";
   openSheet("#optSheet");
 };
+function statsHtml(id) {
+  const st = store.get("stat:" + id, {}), days = Object.keys(st).sort();
+  const tot = Object.values(st).reduce((a, b) => a + b, 0);
+  const week = days.filter((d) => Date.parse(d) > Date.now() - 7 * 864e5).reduce((a, d) => a + st[d], 0);
+  const deck = Review.deck(id), cards = Object.values(deck);
+  const answered = cards.filter((c) => c.n), right = cards.reduce((a, c) => a + (c.ok || 0), 0), all = cards.reduce((a, c) => a + (c.n || 0), 0);
+  const solid = cards.filter((c) => c.box >= 3).length;
+  return `Ascolto: <b>${Math.round(tot / 60)} min</b> in tutto, ${Math.round(week / 60)} negli ultimi 7 giorni<br>` +
+    `Domande: ${cards.length} nel mazzo, ${answered.length} provate, ${all ? Math.round(right / all * 100) : 0}% giuste, ${solid} ormai sicure`;
+}
+async function exportProgress() {
+  const id = R.id, book = R.book;
+  const data = { format: "lettore-progressi", v: 1, id, title: book.title, at: new Date().toISOString(),
+    cursor: R.cur, pos: store.get("pos:" + id, null), bookmarks: store.get("bm:" + id, []),
+    deck: Review.deck(id), stats: store.get("stat:" + id, {}), exam: store.get("exam:" + id, "") };
+  const name = `progressi ${book.title}.json`.replace(/[\\/:*?"<>|]/g, " ");
+  const file = new File([JSON.stringify(data)], name, { type: "application/json" });
+  try {
+    if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: name }); return; }
+  } catch (e) { if (e.name === "AbortError") return; }
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(file); a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+$("#progBtn").onclick = () => exportProgress();
 $("#examDate").onchange = (e) => { store.set("exam:" + R.id, e.target.value); toast(e.target.value ? "Data d'esame salvata: i ripassi si adattano" : "Data d'esame tolta"); };
 $("#revBtn").onclick = () => { closeSheets(); openReview(R.id); };
 $("#optWord").onchange = (e) => { store.set("followWord", e.target.checked); wordsOff(); updateUi(); };
@@ -573,6 +610,30 @@ $("#delBtn").onclick = async () => {
 };
 
 /* comandi dalla schermata di blocco e dalle cuffie */
+/* Mentre la voce legge la RISPOSTA a una domanda, i tasti delle cuffie servono a dire se la sapevi:
+   avanti = la sapevo, indietro = non la sapevo. Un breve suono conferma (due note = sì, una = no). */
+let _actx = null;
+function beep(ok) {
+  try {
+    _actx = _actx || new (window.AudioContext || window.webkitAudioContext)();
+    const notes = ok ? [880, 1320] : [440];
+    notes.forEach((f, i) => {
+      const o = _actx.createOscillator(), g = _actx.createGain(), t = _actx.currentTime + i * 0.12;
+      o.frequency.value = f; g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.15, t + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.1); o.connect(g).connect(_actx.destination); o.start(t); o.stop(t + 0.12);
+    });
+  } catch (e) { /* senza suono */ }
+}
+function answerByHeadphones(ok) {
+  const it = R.byId.get(R.cur)?.it;
+  if (!it || (it.k !== "answer" && it.k !== "manswer")) return false;
+  Review.answer(R.id, it.id - 1, ok);
+  beep(ok);
+  const box = document.querySelector(`.judge[data-q="${it.id - 1}"]`);
+  if (box) box.innerHTML = `<span>${ok ? "✓ La sapevi (dalle cuffie)" : "Non la sapevi: torna domani"}</span>`;
+  return true;
+}
+
 function mediaSession() {
   if (!("mediaSession" in navigator)) return;
   const c = R.book.chapters[R.ch];
@@ -582,7 +643,8 @@ function mediaSession() {
   });
   const h = {
     play: () => doPlay(), pause: () => doPause(),
-    previoustrack: () => stepSentence(-1), nexttrack: () => stepSentence(1),
+    previoustrack: () => (answerByHeadphones(false) || stepSentence(-1)),
+    nexttrack: () => (answerByHeadphones(true) || stepSentence(1)),
     seekbackward: () => { R.audio.currentTime = Math.max(0, R.audio.currentTime - 15); },
     seekforward: () => { R.audio.currentTime = R.audio.currentTime + 15; },
     seekto: (d) => { R.audio.currentTime = d.seekTime; },

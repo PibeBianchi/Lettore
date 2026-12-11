@@ -1,6 +1,6 @@
 /* L'app si apre anche senza rete: i file dell'app restano in memoria sul telefono.
    I libri sono in IndexedDB e non passano di qui. */
-const CACHE = "lettore-v2";
+const CACHE = "lettore-v3";
 const FILES = ["./", "index.html", "style.css", "app.js", "fflate.js", "manifest.webmanifest",
   "icon-192.png", "icon-512.png", "apple-touch-icon.png"];
 self.addEventListener("install", (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES))); self.skipWaiting(); });
