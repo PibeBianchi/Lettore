@@ -46,6 +46,8 @@ const DB = {
       t.objectStore("books").delete(id);
       for (const c of b?.book.chapters || []) t.objectStore("files").delete(id + "/" + c.file);
       t.objectStore("files").delete(id + "/copertina.png");
+      t.objectStore("files").delete(id + "/libro.pdf");
+      t.objectStore("files").delete(id + "/ink.json");
     });
   },
 };
@@ -56,6 +58,7 @@ function busy(msg, p) {
   if (msg != null) { $("#busyMsg").textContent = msg; $("#busyBar").style.width = Math.round((p || 0) * 100) + "%"; }
 }
 
+window.LettoreBusy = (m, p) => busy(m, p);
 async function importFile(file) {
   busy("Apro il pacchetto…", 0);
   try {
@@ -68,7 +71,7 @@ async function importFile(file) {
     let size = 0;
     for (const [name, blob] of Object.entries(files)) {
       if (name === "libro.json") continue;
-      const type = name.endsWith(".m4a") ? "audio/mp4" : name.endsWith(".png") ? "image/png" : "";
+      const type = name.endsWith(".m4a") ? "audio/mp4" : name.endsWith(".png") ? "image/png" : name.endsWith(".pdf") ? "application/pdf" : "";
       const b = type ? new Blob([blob], { type }) : blob;
       size += b.size;
       await DB.putFile(book.id + "/" + name, b);
@@ -239,10 +242,44 @@ async function openBook(id) {
   $("#bookTitle").textContent = rec.title;
   applyColors(R.book.colors || {});
   render();
+  closePages();
+  $("#pagesBtn").hidden = !R.book.pdf;
   const pos = store.get("pos:" + id, { ch: 0, t: 0 });
   await loadChapter(Math.min(pos.ch || 0, R.book.chapters.length - 1), pos.t || 0);
   updateUi(true);
+  if (R.book.pdf && store.get("pagesView:" + id, false)) openPages();
 }
+
+/* ============================================================ vista Pagine (PDF originale + Apple Pencil) */
+let Pages = null;
+async function openPages() {
+  const blob = await DB.file(R.id + "/libro.pdf");
+  if (!blob) { toast("Questo pacchetto non contiene il PDF: riesportalo dal PC"); return; }
+  busy("Apro le pagine…", 0.3);
+  try {
+    Pages = Pages || await import("./pages.js");
+    $("#scroller").hidden = true; $("#pagesHost").hidden = false;
+    $("#pagesBtn").classList.add("on");
+    R.pages = true;
+    store.set("pagesView:" + R.id, true);
+    await Pages.open({ host: $("#pagesHost"), blob, id: R.id, book: R.book, db: DB, title: R.book.title });
+    busy(null);
+    const it = R.byId.get(R.cur)?.it;
+    if (it) Pages.follow(it);
+  } catch (e) {
+    busy(null); closePages(); store.set("pagesView:" + R.id, false);
+    alert("Non riesco ad aprire le pagine: " + (e.message || e));
+  }
+}
+function closePages() {
+  if (Pages) Pages.close();
+  R.pages = false;
+  $("#scroller").hidden = false; $("#pagesHost").hidden = true;
+  $("#pagesBtn").classList.remove("on");
+}
+$("#pagesBtn").onclick = () => {
+  if (R.pages) { closePages(); store.set("pagesView:" + R.id, false); updateUi(true); } else openPages();
+};
 $("#backBtn").onclick = () => showLibrary();
 
 function applyColors(c) {
@@ -318,6 +355,49 @@ function render() {
   R.wl = { id: null, spans: null, on: -1 };
 }
 
+/* Tappe: un capitolo lungo si divide in pezzi da 8–12 minuti, sempre all'inizio di un paragrafo.
+   Pezzi brevi con una fine chiara aiutano a restare concentrati e a fare pause al momento giusto. */
+const STAGE = 600, STAGE_MIN = 14 * 60;
+function stagesOf(ci) {
+  const c = R.book.chapters[ci], dur = c.dur || 0;
+  c._st = c._st || null;
+  if (c._st) return c._st;
+  if (dur < STAGE_MIN) return (c._st = [0, dur]);
+  const n = Math.round(dur / STAGE);
+  const starts = [];                                       // inizi di paragrafo (o di titolo)
+  let para = null;
+  for (const it of c.items) {
+    if (it.a == null) continue;
+    if (it.k !== "text" || it.p !== para) starts.push(it.a);
+    if (it.k === "text") para = it.p;
+  }
+  const cuts = [0];
+  for (let k = 1; k < n; k++) {
+    const target = (k * dur) / n;
+    let best = null;
+    for (const s of starts) if (s > cuts[cuts.length - 1] + 300 && Math.abs(s - target) <= 180 && (best == null || Math.abs(s - target) < Math.abs(best - target))) best = s;
+    if (best == null) {                                    // paragrafo lunghissimo: si taglia tra due frasi
+      for (const it of c.items) if (it.a != null && it.a > cuts[cuts.length - 1] + 300 && (best == null || Math.abs(it.a - target) < Math.abs(best - target))) best = it.a;
+    }
+    if (best != null && best < dur - 300) cuts.push(best);
+  }
+  cuts.push(dur);
+  return (c._st = cuts);
+}
+function stageAt(t) {
+  const st = stagesOf(R.ch);
+  let k = 0;
+  while (k < st.length - 2 && t >= st[k + 1] - 0.05) k++;
+  return { k, n: st.length - 1, t0: st[k], t1: st[k + 1] };
+}
+function drawStages() {
+  const st = stagesOf(R.ch), dur = st[st.length - 1] || 1;
+  $("#bar").querySelectorAll(".tick").forEach((x) => x.remove());
+  for (const s of st.slice(1, -1)) {
+    const i = document.createElement("b"); i.className = "tick"; i.style.left = (s / dur) * 100 + "%"; $("#bar").appendChild(i);
+  }
+}
+
 /* frasi con audio di un capitolo, in ordine di tempo */
 function timedOf(ci) {
   const out = [];
@@ -330,6 +410,8 @@ async function loadChapter(ci, t = 0, play = false) {
   R.timed = timedOf(ci);
   const c = R.book.chapters[ci];
   $("#chapTitle").textContent = c.title;
+  R.stage = -1;
+  drawStages();
   const blob = await DB.file(R.id + "/" + c.file);
   if (!blob) { toast("Audio del capitolo mancante: reimporta il pacchetto"); return; }
   if (R.url) URL.revokeObjectURL(R.url);
@@ -373,6 +455,7 @@ function updateUi(scroll = false) {
       }
     }
     $("#markBtn").classList.toggle("on", store.get("bm:" + R.id, []).includes(it.id));
+    if (R.pages && Pages) Pages.follow(it);
     document.querySelectorAll("#tocList button").forEach((b) => b.classList.toggle("cur", +b.dataset.ch === R.ch));
   }
   if (it && R.wl.id !== it.id) wordsOn(it);
@@ -383,6 +466,14 @@ function updateUi(scroll = false) {
     if (k >= 0 && t > w[k][1] + 0.35) k = -1;
     if (k !== R.wl.on) { R.wl.spans[R.wl.on]?.classList.remove("on"); R.wl.spans[k]?.classList.add("on"); R.wl.on = k; }
   }
+  const sg = stageAt(t);
+  if (sg.k !== R.stage) {
+    if (R.stage >= 0 && sg.k === R.stage + 1 && R.playing) toast(`Tappa ${R.stage + 1} di ${sg.n} completata`, 2500);
+    R.stage = sg.k;
+    const c = R.book.chapters[R.ch];
+    $("#chapTitle").textContent = sg.n > 1 ? `${c.title} · tappa ${sg.k + 1} di ${sg.n}` : c.title;
+  }
+  R.stageEnd = sg.n > 1 && sg.k < sg.n - 1 ? sg.t1 : null;
   const dur = R.book.chapters[R.ch].dur || R.audio.duration || 1;
   $("#barFill").style.width = Math.min(100, (t / dur) * 100) + "%";
   $("#tNow").textContent = fmt(t);
@@ -430,7 +521,7 @@ R.audio.ontimeupdate = () => {
 };
 R.audio.onended = async () => {
   savePos();
-  if (R.sleep.mode === -1) { setSleep(0); doPause(); toast("Fine del capitolo: lettura in pausa 🌙"); return; }
+  if (R.sleep.mode === -1 || R.sleep.mode === -2) { setSleep(0); doPause(); toast("Fine del capitolo: lettura in pausa 🌙"); return; }
   if (R.ch + 1 < R.book.chapters.length) await loadChapter(R.ch + 1, 0, true);
   else { doPause(); toast("Fine del libro 🎉"); }
 };
@@ -529,6 +620,11 @@ function setSleep(m) {
   document.querySelectorAll("#sleepSeg button").forEach((b) => b.classList.toggle("on", +b.dataset.v === m));
 }
 function checkSleep() {
+  if (R.sleep.mode === -2 && R.playing && R.stageEnd != null && R.audio.currentTime >= R.stageEnd - 0.25) {
+    setSleep(0); doPause();
+    try { R.audio.currentTime = R.stageEnd; } catch (e) { /* pazienza */ }
+    toast("Fine della tappa: lettura in pausa ☕", 3500); return;
+  }
   if (R.sleep.mode > 0 && Date.now() >= R.sleep.until && R.playing) {
     const it = R.byId.get(R.cur)?.it;
     if (!it || R.audio.currentTime >= it.b - 0.05) { setSleep(0); doPause(); toast("Timer: lettura in pausa 🌙", 3000); }
@@ -537,7 +633,7 @@ function checkSleep() {
 document.querySelectorAll("#sleepSeg button").forEach((b) => (b.onclick = () => {
   setSleep(+b.dataset.v);
   const m = +b.dataset.v;
-  toast(m === 0 ? "Timer spento" : m === -1 ? "Mi fermo a fine capitolo" : `Mi fermo tra ${m} minuti, a fine frase`);
+  toast(m === 0 ? "Timer spento" : m === -1 ? "Mi fermo a fine capitolo" : m === -2 ? "Mi fermo a fine tappa" : `Mi fermo tra ${m} minuti, a fine frase`);
 }));
 setSleep(0);
 
@@ -566,6 +662,8 @@ $("#optBtn").onclick = () => {
   $("#optWord").checked = store.get("followWord", true);
   $("#examDate").value = store.get("exam:" + R.id, "");
   $("#statInfo").innerHTML = statsHtml(R.id);
+  $("#pdfKeysRow").hidden = !R.book.pdf;
+  $("#optPdfKeys").checked = localStorage.getItem("pdfKeys") !== "0";
   const n = Review.due(R.id).length, tot = Object.keys(Review.deck(R.id)).length;
   $("#revInfo").textContent = tot ? `${tot} domande nel mazzo, ${n} da ripassare oggi` : "Le domande che ascolti entrano qui";
   openSheet("#optSheet");
@@ -657,3 +755,5 @@ window.addEventListener("pagehide", savePos);
 /* app installabile e utilizzabile offline */
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 showLibrary();
+
+$("#optPdfKeys").onchange = (e) => localStorage.setItem("pdfKeys", e.target.checked ? "1" : "0");

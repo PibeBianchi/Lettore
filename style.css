@@ -157,3 +157,26 @@ body.playing .play-btn .i-pause { display: block; }
 .stat { font-size: 13px; line-height: 1.5; color: var(--text-2); }
 .stat b { color: var(--text); }
 .row small { color: var(--text-3); font-size: 12px; }
+.bar .tick { position: absolute; width: 3px; height: 10px; margin-left: -1.5px; border-radius: 1.5px; background: var(--text-3); opacity: .55; z-index: 1; }
+.segmented button { padding: 6px 8px; }
+
+/* ===== vista Pagine ===== */
+.pages { flex: 1; position: relative; min-height: 0; background: var(--bg); }
+.pages[hidden] { display: none; }
+.pg-scroll { position: absolute; inset: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 62px 10px 24px; touch-action: pan-y pinch-zoom; }
+.pg-scroll.drawing { touch-action: none; }
+.pg { position: relative; width: 100%; max-width: 980px; margin: 0 auto 14px; background: #fff; border-radius: 4px; box-shadow: 0 1px 6px rgba(0,0,0,.14); overflow: hidden; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.pg canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.pg-ink { mix-blend-mode: multiply; }
+.pg-hl { position: absolute; inset: 0; pointer-events: none; mix-blend-mode: multiply; }
+.pg-hl i { position: absolute; background: rgba(0,113,227,.24); border-radius: 2px; }
+.pg-n { position: absolute; right: 8px; bottom: 6px; font-size: 11px; color: #8e8e93; pointer-events: none; }
+.pg-tools { position: absolute; z-index: 3; top: 10px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 2px; padding: 4px; border-radius: 14px; background: var(--glass); -webkit-backdrop-filter: blur(20px); backdrop-filter: blur(20px); box-shadow: var(--shadow); max-width: calc(100% - 16px); }
+.pg-tools button { width: 38px; height: 38px; border-radius: 10px; display: grid; place-items: center; font-size: 18px; color: var(--text); }
+.pg-tools button svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.pg-tools button.on { background: var(--accent); color: #fff; }
+.pg-colors { display: flex; gap: 2px; }
+.pg-colors .dot { width: 30px; height: 30px; border-radius: 50%; border: 3px solid transparent; background-clip: padding-box; }
+.pg-colors .dot.on { border-color: var(--accent); }
+#pagesBtn.on { color: var(--accent); }
+@media (prefers-color-scheme: dark) { .pg { box-shadow: none; } }

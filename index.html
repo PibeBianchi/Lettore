@@ -40,10 +40,12 @@
   <header class="read-head">
     <button class="icon-btn" id="backBtn" aria-label="Libreria"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
     <div class="read-title"><div id="bookTitle"></div><div id="chapTitle"></div></div>
+    <button class="icon-btn" id="pagesBtn" aria-label="Pagine del PDF" hidden><svg viewBox="0 0 24 24"><path d="M7 3h7l5 5v12a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z M14 3v5h5"/></svg></button>
     <button class="icon-btn" id="tocBtn" aria-label="Capitoli e segnalibri"><svg viewBox="0 0 24 24"><path d="M8 6h12M8 12h12M8 18h12"/><circle cx="4" cy="6" r="1" class="fill"/><circle cx="4" cy="12" r="1" class="fill"/><circle cx="4" cy="18" r="1" class="fill"/></svg></button>
     <button class="icon-btn" id="optBtn" aria-label="Opzioni"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg></button>
   </header>
   <main id="scroller" class="scroller"><article id="text" class="text"></article></main>
+  <div id="pagesHost" class="pages" hidden></div>
 
   <footer class="player">
     <div class="bar" id="bar"><i id="barFill"></i></div>
@@ -76,7 +78,7 @@
   <div class="group">
     <div class="row"><span>Dimensione testo</span><div class="stepper"><button id="fontMinus">A−</button><button id="fontPlus">A+</button></div></div>
     <div class="row"><span>Segui la parola letta</span><label class="switch"><input type="checkbox" id="optWord"><i></i></label></div>
-    <div class="row"><span>Timer</span><div class="segmented" id="sleepSeg"><button data-v="0">No</button><button data-v="15">15′</button><button data-v="30">30′</button><button data-v="60">60′</button><button data-v="-1">Cap.</button></div></div>
+    <div class="row"><span>Timer</span><div class="segmented" id="sleepSeg"><button data-v="0">No</button><button data-v="15">15′</button><button data-v="30">30′</button><button data-v="60">60′</button><button data-v="-2">Tappa</button><button data-v="-1">Cap.</button></div></div>
   </div>
   <h3>Ripasso</h3>
   <div class="group">
@@ -88,6 +90,7 @@
   <h3>Libro</h3>
   <div class="group">
     <div class="row"><span id="bookInfo"></span></div>
+    <div class="row" id="pdfKeysRow" hidden><span>Nel PDF annotato, anche le frasi chiave</span><label class="switch"><input type="checkbox" id="optPdfKeys"><i></i></label></div>
     <div class="row"><button class="danger-btn" id="delBtn">Elimina dal telefono</button></div>
   </div>
 </div>
